@@ -1,0 +1,70 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0e17; color: #e6e9f2; font-family: system-ui, sans-serif; }
+body:has(app-root[data-theme='light']) { background: #f4f1ea; color: #20232b; }
+* { box-sizing: border-box; }
+
+/*
+ * Vendor-prefixed range-input pseudo-elements (::-webkit-slider-thumb,
+ * ::-moz-range-thumb) are unreliable under Angular's emulated component
+ * style encapsulation, so the shop's "charge bar" sliders are styled here,
+ * globally, instead of inside shop.component.ts.
+ */
+.charge-bar-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  margin: 0;
+  background: linear-gradient(to right, var(--accent) var(--pct), rgba(230, 233, 242, .1) var(--pct));
+  border-radius: 999px;
+  cursor: pointer;
+}
+.charge-bar-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px 1px var(--accent), 0 0 0 3px #12172a;
+  cursor: grab;
+}
+.charge-bar-input::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px 1px var(--accent), 0 0 0 3px #12172a;
+  cursor: grab;
+}
+.charge-bar-input::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: transparent;
+}
+.charge-bar-input:active::-webkit-slider-thumb {
+  cursor: grabbing;
+}
+
+/*
+ * Same encapsulation issue as above, but for scrollbars (::-webkit-scrollbar).
+ * Applied to any overlay panel (Shop, Rules) via a shared class so they get a
+ * thin, glowing, on-brand scrollbar instead of the OS default.
+ */
+.themed-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(74, 168, 255, .5) transparent;
+}
+.themed-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.themed-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.themed-scroll::-webkit-scrollbar-thumb {
+  background: rgba(74, 168, 255, .4);
+  border-radius: 999px;
+  box-shadow: 0 0 6px -1px rgba(74, 168, 255, .6);
+}
+.themed-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(74, 168, 255, .65);
+}
