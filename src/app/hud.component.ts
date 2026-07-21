@@ -1,9 +1,11 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import {
-  LucideBookOpenText, LucideCoins, LucideGem, LucideLink2, LucideMoon, LucideRotateCcw,
+  LucideBookOpenText, LucideCoins, LucideFlame, LucideGem, LucideLink2, LucideMoon, LucideRotateCcw,
   LucideSparkles, LucideStore, LucideSun, LucideWandSparkles,
 } from '@lucide/angular';
+import { prestigeMultiplier } from '../engine/config';
 import { GameService } from './game.service';
+import { NextUnlockBadgeComponent } from './next-unlock-badge.component';
 import { RulesComponent } from './rules.component';
 import { SeedCustomizerComponent } from './seed-customizer.component';
 import { ShopComponent } from './shop.component';
@@ -12,8 +14,8 @@ import { ShopComponent } from './shop.component';
   selector: 'nodus-hud',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    ShopComponent, RulesComponent, SeedCustomizerComponent, LucideCoins, LucideGem, LucideLink2, LucideSparkles,
-    LucideSun, LucideMoon, LucideBookOpenText, LucideStore, LucideRotateCcw, LucideWandSparkles,
+    ShopComponent, RulesComponent, SeedCustomizerComponent, NextUnlockBadgeComponent, LucideCoins, LucideGem, LucideLink2,
+    LucideSparkles, LucideSun, LucideMoon, LucideBookOpenText, LucideStore, LucideRotateCcw, LucideWandSparkles, LucideFlame,
   ],
   styles: [`
     :host { display: contents; }
@@ -23,7 +25,7 @@ import { ShopComponent } from './shop.component';
     .stat svg { opacity: .7; flex-shrink: 0; }
     .stat b { display: block; font-size: 22px; color: #fff; text-shadow: 0 0 12px rgba(74,168,255,.8); }
     .stat span { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; opacity: .7; }
-    .next { text-align: right; font-size: 12px; opacity: .85; }
+    .next { display: flex; align-items: center; gap: 6px; justify-content: flex-end; opacity: .9; }
     .toasts { position: fixed; top: 72px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
     .toast { background: rgba(255,211,77,.12); border: 1px solid rgba(255,211,77,.5); color: #ffd34d; padding: 6px 18px; border-radius: 999px; font-size: 13px; animation: pop .25s ease-out; }
     @keyframes pop { from { transform: scale(.7); opacity: 0; } }
@@ -32,6 +34,8 @@ import { ShopComponent } from './shop.component';
     .toolbar button:hover { border-color: #4aa8ff; color: #4aa8ff; }
     .toolbar button.active { border-color: #ffd34d; color: #ffd34d; }
     .toolbar button.reset:hover { border-color: #ff4d5e; color: #ff4d5e; }
+    .toolbar button.resurrect { border-color: rgba(255,211,77,.5); color: #ffd34d; }
+    .toolbar button.resurrect:hover { border-color: #ffd34d; background: rgba(255,211,77,.12); }
     :host-context([data-theme='light']) .hud,
     :host-context([data-theme='light']) .toolbar { color: #20232b; }
     :host-context([data-theme='light']) .stat b { color: #20232b; text-shadow: none; }
@@ -46,7 +50,7 @@ import { ShopComponent } from './shop.component';
         <div class="stat"><svg lucideSparkles [size]="16"></svg><b>{{ svc.shards() }}</b><span>shards</span></div>
       </div>
       @if (svc.nextUnlock(); as next) {
-        <div class="next">next: {{ next.type }} in {{ next.remaining }} connections</div>
+        <div class="next"><nodus-next-badge [next]="next" /></div>
       }
     </div>
     <div class="toasts">
@@ -63,6 +67,9 @@ import { ShopComponent } from './shop.component';
       <button (click)="svc.simplifyStructure()"><svg lucideWandSparkles [size]="14"></svg>Simplify</button>
       <button (click)="rulesOpen.set(true)"><svg lucideBookOpenText [size]="14"></svg>Rules</button>
       <button (click)="shopOpen.set(true)"><svg lucideStore [size]="14"></svg>Shop</button>
+      @if (svc.canResurrect()) {
+        <button class="resurrect" (click)="resurrect()"><svg lucideFlame [size]="14"></svg>Resurrect</button>
+      }
       <button class="reset" (click)="reset()"><svg lucideRotateCcw [size]="14"></svg>Reset</button>
     </div>
     @if (shopOpen()) { <nodus-shop (close)="shopOpen.set(false)" /> }
@@ -77,5 +84,12 @@ export class HudComponent {
 
   reset(): void {
     if (confirm('Start over? Your structure, earnings, and shards will be cleared.')) this.svc.resetGame();
+  }
+
+  resurrect(): void {
+    const pct = Math.round((prestigeMultiplier(this.svc.resurrections() + 1) - 1) * 100);
+    if (confirm(`Resurrect? Your structure resets to a single seed. Shards, cosmetics, boosts, and unlocked shapes/colors carry over — plus a permanent earnings & shard bonus (would become +${pct}%).`)) {
+      this.svc.resurrectGame();
+    }
   }
 }

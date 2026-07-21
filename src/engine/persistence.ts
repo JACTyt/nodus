@@ -27,11 +27,26 @@ interface SaveDataV2 {
   boosts: BoostState;
 }
 
-type SaveData = SaveDataV1 | SaveDataV2;
+interface SaveDataV3 {
+  version: 3;
+  earnings: number;
+  shards: number;
+  connectionCount: number;
+  seedId: number;
+  nextId: number;
+  nodes: StructureNode[];
+  ownedCosmetics: string[];
+  equipped: Record<CosmeticSlot, string>;
+  boosts: BoostState;
+  resurrections: number;
+  lifetimeConnectionCount: number;
+}
+
+type SaveData = SaveDataV1 | SaveDataV2 | SaveDataV3;
 
 export function serializeGame(game: Game): string {
-  const data: SaveDataV2 = {
-    version: 2,
+  const data: SaveDataV3 = {
+    version: 3,
     earnings: game.earnings,
     shards: game.shards,
     connectionCount: game.structure.connectionCount,
@@ -41,6 +56,8 @@ export function serializeGame(game: Game): string {
     ownedCosmetics: [...game.ownedCosmetics],
     equipped: { ...game.equipped },
     boosts: { ...game.boosts },
+    resurrections: game.resurrections,
+    lifetimeConnectionCount: game.lifetimeConnectionCount,
   };
   return JSON.stringify(data);
 }
@@ -52,23 +69,35 @@ export function applySave(game: Game, json: string): boolean {
   } catch {
     return false;
   }
-  if (!data || (data.version !== 1 && data.version !== 2) || !Array.isArray(data.nodes) || typeof data.earnings !== 'number') return false;
+  if (!data || (data.version !== 1 && data.version !== 2 && data.version !== 3) || !Array.isArray(data.nodes) || typeof data.earnings !== 'number') return false;
 
   game.structure = Structure.restore({
     nodes: data.nodes, seedId: data.seedId, nextId: data.nextId, connectionCount: data.connectionCount,
   });
   game.earnings = data.earnings;
 
-  if (data.version === 2) {
+  if (data.version === 2 || data.version === 3) {
     game.shards = data.shards;
     game.ownedCosmetics = new Set(data.ownedCosmetics);
     game.equipped = { ...data.equipped };
-    game.boosts = { ...data.boosts };
+    // Spread onto defaultBoostState() first so any boost field added after this
+    // save was written (e.g. chestMagnet, starChanceLevel) gets a safe default
+    // instead of `undefined`, which would otherwise poison arithmetic like
+    // `starChanceLevel * STAR_CHANCE_BONUS_PER_LEVEL` into NaN.
+    game.boosts = { ...defaultBoostState(), ...data.boosts };
   } else {
     game.shards = 0;
     game.ownedCosmetics = new Set();
     game.equipped = { ...DEFAULT_COSMETICS };
     game.boosts = defaultBoostState();
+  }
+
+  if (data.version === 3) {
+    game.resurrections = data.resurrections;
+    game.lifetimeConnectionCount = data.lifetimeConnectionCount;
+  } else {
+    game.resurrections = 0;
+    game.lifetimeConnectionCount = data.connectionCount; // backfill so already-unlocked shapes/colors aren't lost
   }
   return true;
 }

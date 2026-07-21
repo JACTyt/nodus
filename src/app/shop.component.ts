@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
 import {
-  LucideLink2, LucideMagnet, LucidePackagePlus, LucideSparkles, LucideSprout, LucideX, LucideZap,
+  LucideGift, LucideLink2, LucideMagnet, LucidePackagePlus, LucideSparkles, LucideSprout, LucideStar, LucideX,
+  LucideZap,
 } from '@lucide/angular';
 import {
   COSMETICS, PERMANENT_BOOSTS, PermanentBoostId, STACKABLE_BOOSTS, StackableBoostId, stackableBoostCost,
@@ -10,32 +11,39 @@ import { GameService } from './game.service';
 const COSMETIC_BLURBS: Record<string, string> = {
   'tether-classic': 'The default connective look.',
   'tether-aurora': 'Tethers cycle through a shifting rainbow hue.',
+  'tether-ember': 'Tethers pulse with a warm ember glow.',
   'glow-standard': 'The default glow intensity.',
   'glow-intense': 'Brighter, bolder glow on every shape.',
+  'glow-prism': 'Glow cycles through the spectrum on every node.',
   'particle-spark': 'The default connection burst.',
   'particle-confetti': 'Multi-color confetti on every connection.',
+  'particle-fireworks': 'Bigger bursts with trailing, falling sparks.',
 };
 
 const PERMANENT_BOOST_NAMES: Record<PermanentBoostId, string> = {
-  overflowPocket: 'Overflow Pocket', earlyBloomer: 'Early Bloomer',
+  overflowPocket: 'Overflow Pocket', earlyBloomer: 'Early Bloomer', chestMagnet: 'Chest Magnet',
 };
 const PERMANENT_BOOST_BLURBS: Record<PermanentBoostId, string> = {
   overflowPocket: '+20 max flying shapes on screen at once.',
   earlyBloomer: 'Your next locked shape unlocks 10 connections sooner.',
+  chestMagnet: '+1 max chests drifting on screen at once.',
 };
 
 const STACKABLE_BOOST_NAMES: Record<StackableBoostId, string> = {
-  quickDraw: 'Quick Draw', magneticPull: 'Magnetic Pull',
+  quickDraw: 'Quick Draw', magneticPull: 'Magnetic Pull', starChance: 'Star Chance',
 };
 const STACKABLE_BOOST_BLURBS: Record<StackableBoostId, string> = {
   quickDraw: 'Shapes spawn faster with each level.',
   magneticPull: '+8 snap range with each level.',
+  starChance: '+2% gold star spawn odds with each level.',
 };
 
 @Component({
   selector: 'nodus-shop',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideX, LucideLink2, LucideZap, LucideSparkles, LucidePackagePlus, LucideSprout, LucideMagnet],
+  imports: [
+    LucideX, LucideLink2, LucideZap, LucideSparkles, LucidePackagePlus, LucideSprout, LucideMagnet, LucideGift, LucideStar,
+  ],
   styles: [`
     .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 24px; }
     .panel { background: #12172a; border: 1px solid rgba(230,233,242,.15); border-radius: 14px; padding: 24px 28px 28px; width: min(880px, 94vw); max-height: 86vh; overflow-y: auto; color: #e6e9f2; }
@@ -122,7 +130,11 @@ const STACKABLE_BOOST_BLURBS: Record<StackableBoostId, string> = {
             @for (item of permanentBoosts(); track item.id) {
               <div class="card">
                 <div class="badge">
-                  @if (item.id === 'overflowPocket') { <svg lucidePackagePlus [size]="16"></svg> } @else { <svg lucideSprout [size]="16"></svg> }
+                  @switch (item.id) {
+                    @case ('overflowPocket') { <svg lucidePackagePlus [size]="16"></svg> }
+                    @case ('chestMagnet') { <svg lucideGift [size]="16"></svg> }
+                    @default { <svg lucideSprout [size]="16"></svg> }
+                  }
                 </div>
                 <div class="card-name">{{ item.name }}</div>
                 <div class="card-blurb">{{ item.blurb }}</div>
@@ -140,7 +152,11 @@ const STACKABLE_BOOST_BLURBS: Record<StackableBoostId, string> = {
             @for (item of stackableBoosts(); track item.id) {
               <div class="card">
                 <div class="badge">
-                  @if (item.id === 'quickDraw') { <svg lucideZap [size]="16"></svg> } @else { <svg lucideMagnet [size]="16"></svg> }
+                  @switch (item.id) {
+                    @case ('quickDraw') { <svg lucideZap [size]="16"></svg> }
+                    @case ('magneticPull') { <svg lucideMagnet [size]="16"></svg> }
+                    @default { <svg lucideStar [size]="16"></svg> }
+                  }
                 </div>
                 <div class="level-row">
                   <div class="card-name">{{ item.name }}</div>
@@ -173,18 +189,29 @@ export class ShopComponent {
     }));
   });
 
+  private static readonly PERMANENT_OWNED_KEYS: Record<PermanentBoostId, 'overflowPocket' | 'chestMagnet' | null> = {
+    overflowPocket: 'overflowPocket', chestMagnet: 'chestMagnet', earlyBloomer: null,
+  };
+
   readonly permanentBoosts = computed(() => {
     this.svc.equippedTick();
-    return (Object.keys(PERMANENT_BOOSTS) as PermanentBoostId[]).map((id) => ({
-      id, name: PERMANENT_BOOST_NAMES[id], blurb: PERMANENT_BOOST_BLURBS[id], cost: PERMANENT_BOOSTS[id].cost,
-      owned: id === 'overflowPocket' ? this.svc.game.boosts.overflowPocket : this.svc.game.boosts.earlyBloomerType !== null,
-    }));
+    return (Object.keys(PERMANENT_BOOSTS) as PermanentBoostId[]).map((id) => {
+      const key = ShopComponent.PERMANENT_OWNED_KEYS[id];
+      return {
+        id, name: PERMANENT_BOOST_NAMES[id], blurb: PERMANENT_BOOST_BLURBS[id], cost: PERMANENT_BOOSTS[id].cost,
+        owned: key ? this.svc.game.boosts[key] : this.svc.game.boosts.earlyBloomerType !== null,
+      };
+    });
   });
+
+  private static readonly STACKABLE_LEVEL_KEYS: Record<StackableBoostId, 'quickDrawLevel' | 'magneticPullLevel' | 'starChanceLevel'> = {
+    quickDraw: 'quickDrawLevel', magneticPull: 'magneticPullLevel', starChance: 'starChanceLevel',
+  };
 
   readonly stackableBoosts = computed(() => {
     this.svc.equippedTick();
     return (Object.keys(STACKABLE_BOOSTS) as StackableBoostId[]).map((id) => {
-      const level = id === 'quickDraw' ? this.svc.game.boosts.quickDrawLevel : this.svc.game.boosts.magneticPullLevel;
+      const level = this.svc.game.boosts[ShopComponent.STACKABLE_LEVEL_KEYS[id]];
       return {
         id, name: STACKABLE_BOOST_NAMES[id], blurb: STACKABLE_BOOST_BLURBS[id],
         level, maxLevel: STACKABLE_BOOSTS[id].maxLevel, cost: stackableBoostCost(id, level),

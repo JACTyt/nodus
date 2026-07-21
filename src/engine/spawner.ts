@@ -1,14 +1,19 @@
 import {
-  CHEST_TIERS, SPAWN_INTERVAL_DECAY_S, SPAWN_INTERVAL_MAX_S, SPAWN_INTERVAL_MIN_S, STAR_CHANCE, STAR_LIFETIME_S,
+  CHEST_TIERS, ENEMY_HEXES, ENEMY_LIFETIME_S, ENEMY_MAX_EAT_TARGET, ENEMY_MIN_EAT_TARGET, ENEMY_SPEED,
+  SPAWN_INTERVAL_DECAY_S, SPAWN_INTERVAL_MAX_S, SPAWN_INTERVAL_MIN_S, STAR_CHANCE, STAR_LIFETIME_S,
+  WORMHOLE_MAX_EAT_TARGET, WORMHOLE_MIN_EAT_TARGET, WORMHOLE_SPEED,
 } from './config';
 import {
-  Chest, ChestRequirement, ChestSize, Driftable, FlyingShape, Rect, ShapeColor, ShapeLike, ShapeType, Vec2,
+  Chest, ChestSize, Driftable, Enemy, FlyingShape, MatchRequirement, Rect, ShapeColor, ShapeLike, ShapeType, Vec2,
+  Wormhole,
 } from './types';
 
 export type Rng = () => number; // [0, 1)
 
 let nextFlyingId = 1;
 let nextChestId = 1;
+let nextWormholeId = 1;
+let nextEnemyId = 1;
 
 export function spawnIntervalSeconds(structureSize: number, floor: number = SPAWN_INTERVAL_MIN_S): number {
   return Math.max(floor, SPAWN_INTERVAL_MAX_S - structureSize * SPAWN_INTERVAL_DECAY_S);
@@ -18,8 +23,8 @@ const TYPE_WEIGHTS: Record<Exclude<ShapeType, 'star'>, number> = {
   circle: 30, square: 25, triangle: 20, pentagon: 12, hexagon: 8,
 };
 
-export function pickType(unlocked: ShapeType[], rng: Rng): ShapeType {
-  if (unlocked.includes('star') && rng() < STAR_CHANCE) return 'star';
+export function pickType(unlocked: ShapeType[], rng: Rng, starChance: number = STAR_CHANCE): ShapeType {
+  if (unlocked.includes('star') && rng() < starChance) return 'star';
   const pool = unlocked.filter((t): t is Exclude<ShapeType, 'star'> => t !== 'star');
   const total = pool.reduce((sum, t) => sum + TYPE_WEIGHTS[t], 0);
   let r = rng() * total;
@@ -57,8 +62,11 @@ function baseShape(shape: ShapeLike, pos: Vec2, vel: Vec2, nowMs: number, rng: R
   };
 }
 
-export function createFlyingShape(unlocked: ShapeType[], unlockedColorList: ShapeColor[], view: Rect, nowMs: number, rng: Rng): FlyingShape {
-  const type = pickType(unlocked, rng);
+export function createFlyingShape(
+  unlocked: ShapeType[], unlockedColorList: ShapeColor[], view: Rect, nowMs: number, rng: Rng,
+  starChance: number = STAR_CHANCE,
+): FlyingShape {
+  const type = pickType(unlocked, rng, starChance);
   const color = type === 'star' ? 'gold' as const : unlockedColorList[Math.floor(rng() * unlockedColorList.length)];
   const speed = type === 'star' ? 25 + rng() * 10 : 40 + rng() * 40;
   const { pos, vel } = spawnFromEdge(view, speed, rng);
@@ -84,12 +92,18 @@ export function pickChestSize(rng: Rng): ChestSize {
   return CHEST_SIZE_ORDER[CHEST_SIZE_ORDER.length - 1];
 }
 
+function pickRequirement(unlockedTypes: ShapeType[], unlockedColorList: ShapeColor[], rng: Rng): MatchRequirement {
+  return rng() < 0.5
+    ? { kind: 'type', value: unlockedTypes[Math.floor(rng() * unlockedTypes.length)] }
+    : { kind: 'color', value: unlockedColorList[Math.floor(rng() * unlockedColorList.length)] };
+}
+
 export function createChest(unlockedTypes: ShapeType[], unlockedColorList: ShapeColor[], view: Rect, rng: Rng): Chest {
   const size = pickChestSize(rng);
   const tier = CHEST_TIERS[size];
-  const requirement: ChestRequirement = rng() < 0.5
-    ? { kind: 'type', value: unlockedTypes[Math.floor(rng() * unlockedTypes.length)] }
-    : { kind: 'color', value: unlockedColorList[Math.floor(rng() * unlockedColorList.length)] };
+  // A star never becomes a structure node (it bursts and vanishes on contact),
+  // so it could never satisfy a chest that required one — exclude it here.
+  const requirement = pickRequirement(unlockedTypes.filter((t) => t !== 'star'), unlockedColorList, rng);
   const reward = tier.rewardMin + Math.floor(rng() * (tier.rewardMax - tier.rewardMin));
   const { pos, vel } = spawnFromEdge(view, 20 + rng() * 10, rng);
   return { id: nextChestId++, size, requirement, feedCount: tier.feedCount, reward, ...baseDrift(pos, vel, rng) };
@@ -102,6 +116,37 @@ export function driftChestFrom(pos: Vec2, chest: Chest, rng: Rng): Chest {
   return {
     id: chest.id, size: chest.size, requirement: chest.requirement, feedCount: chest.feedCount, reward: chest.reward,
     ...baseDrift({ ...pos }, { x: Math.cos(ang) * speed, y: Math.sin(ang) * speed }, rng),
+  };
+}
+
+/** Spawns visibly inside the current view (unlike off-screen chests/shapes) —
+ * a threat should give the player fair warning, not ambush them. Drifts slowly
+ * afterward, and rolls how many nodes it'll eat (1-3) before it collapses. */
+export function createWormhole(view: Rect, nowMs: number, rng: Rng): Wormhole {
+  const pos = { x: view.x + rng() * view.w, y: view.y + rng() * view.h };
+  const ang = rng() * Math.PI * 2;
+  const vel = { x: Math.cos(ang) * WORMHOLE_SPEED, y: Math.sin(ang) * WORMHOLE_SPEED };
+  const eatTarget = WORMHOLE_MIN_EAT_TARGET + Math.floor(rng() * (WORMHOLE_MAX_EAT_TARGET - WORMHOLE_MIN_EAT_TARGET + 1));
+  return {
+    id: nextWormholeId++,
+    spawnedAt: nowMs,
+    eatTarget,
+    eatenCount: 0,
+    ...baseDrift(pos, vel, rng),
+  };
+}
+
+/** Initial position/heading only — Game.update() re-steers its velocity toward
+ * the structure's nearest non-seed node every frame after this. */
+export function createEnemy(unlockedTypes: ShapeType[], unlockedColorList: ShapeColor[], view: Rect, nowMs: number, rng: Rng): Enemy {
+  const requirement = pickRequirement(unlockedTypes, unlockedColorList, rng);
+  const { pos, vel } = spawnFromEdge(view, ENEMY_SPEED, rng);
+  const hex = ENEMY_HEXES[Math.floor(rng() * ENEMY_HEXES.length)];
+  const eatTarget = ENEMY_MIN_EAT_TARGET + Math.floor(rng() * (ENEMY_MAX_EAT_TARGET - ENEMY_MIN_EAT_TARGET + 1));
+  return {
+    id: nextEnemyId++, requirement, feedsReceived: 0, expiresAt: nowMs + ENEMY_LIFETIME_S * 1000, hex,
+    eatTarget, eatenCount: 0,
+    ...baseDrift(pos, vel, rng),
   };
 }
 

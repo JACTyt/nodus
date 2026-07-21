@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  defaultBoostState, effectiveMaxFlying, effectiveSnapRadius, effectiveSpawnFloor,
-  MAX_FLYING, SNAP_RADIUS, stackableBoostCost, STACKABLE_BOOSTS, unlockedColors, unlockedTypesWithBoost, unlockThreshold,
+  defaultBoostState, effectiveMaxChests, effectiveMaxFlying, effectiveSnapRadius, effectiveSpawnFloor,
+  effectiveStarChance, MAX_CHESTS, MAX_FLYING, nextUnlockEvent, prestigeMultiplier, SNAP_RADIUS, stackableBoostCost,
+  STACKABLE_BOOSTS, STAR_CHANCE, unlockedColors, unlockedTypesWithBoost, unlockThreshold,
 } from './config';
 
 describe('boost effective values', () => {
@@ -10,6 +11,8 @@ describe('boost effective values', () => {
     expect(effectiveSnapRadius(b)).toBe(SNAP_RADIUS);
     expect(effectiveMaxFlying(b)).toBe(MAX_FLYING);
     expect(effectiveSpawnFloor(b)).toBe(0.4);
+    expect(effectiveMaxChests(b)).toBe(MAX_CHESTS);
+    expect(effectiveStarChance(b)).toBe(STAR_CHANCE);
   });
 
   it('overflow pocket adds to max flying', () => {
@@ -25,6 +28,16 @@ describe('boost effective values', () => {
   it('quick draw lowers the spawn floor down to an absolute minimum', () => {
     expect(effectiveSpawnFloor({ ...defaultBoostState(), quickDrawLevel: 1 })).toBeCloseTo(0.35);
     expect(effectiveSpawnFloor({ ...defaultBoostState(), quickDrawLevel: 5 })).toBeCloseTo(0.15);
+  });
+
+  it('chest magnet adds one to max chests on screen', () => {
+    const b = { ...defaultBoostState(), chestMagnet: true };
+    expect(effectiveMaxChests(b)).toBe(MAX_CHESTS + 1);
+  });
+
+  it('star chance stacks spawn odds per level', () => {
+    const b = { ...defaultBoostState(), starChanceLevel: 4 };
+    expect(effectiveStarChance(b)).toBeCloseTo(STAR_CHANCE + 4 * 0.02);
   });
 });
 
@@ -74,5 +87,31 @@ describe('unlockedColors', () => {
       const after = unlockedColors(n + 1);
       for (const c of before) expect(after).toContain(c);
     }
+  });
+});
+
+describe('nextUnlockEvent', () => {
+  it('picks whichever of shape or color unlocks comes next, not just shapes', () => {
+    // at 0 connections, color unlocks at 8 (blue) comes before shape unlocks at 15 (triangle, square already unlocked at 5... wait square is 5)
+    const n0 = nextUnlockEvent(0);
+    expect(n0).toEqual({ kind: 'shape', type: 'square', atConnections: 5, remaining: 5 });
+  });
+
+  it('surfaces a color unlock when it is closer than the next shape unlock', () => {
+    // after square (5), next shape is triangle at 15; next color is blue at 8 -> color should win
+    const n = nextUnlockEvent(5);
+    expect(n).toEqual({ kind: 'color', color: 'blue', atConnections: 8, remaining: 3 });
+  });
+
+  it('returns null once every shape and color is unlocked', () => {
+    expect(nextUnlockEvent(10000)).toBeNull();
+  });
+});
+
+describe('prestigeMultiplier', () => {
+  it('is 1 with no resurrections, and grows 10% per resurrection', () => {
+    expect(prestigeMultiplier(0)).toBe(1);
+    expect(prestigeMultiplier(1)).toBeCloseTo(1.1);
+    expect(prestigeMultiplier(3)).toBeCloseTo(1.3);
   });
 });

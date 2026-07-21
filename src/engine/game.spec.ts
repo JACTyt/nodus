@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { PERMANENT_BOOSTS, SNAP_RADIUS, STACKABLE_BOOSTS } from './config';
+import {
+  ENEMY_REPEL_REWARD, ENEMY_REPEL_THRESHOLD, HAZARD_UNLOCK_THRESHOLD, PERMANENT_BOOSTS, RESURRECT_THRESHOLD,
+  SNAP_RADIUS, STACKABLE_BOOSTS,
+} from './config';
 import { Game, GameEvent } from './game';
-import { Chest, Rect } from './types';
+import { Chest, Enemy, Rect, Wormhole } from './types';
 
 const view: Rect = { x: -400, y: -300, w: 800, h: 600 };
 
@@ -52,7 +55,20 @@ describe('Game', () => {
     expect(g.earnings).toBe(0);
   });
 
-  it('detaches a leaf on grab and pays again on re-attach', () => {
+  it('a star bursts against any node (no type/color match needed), pays out, and vanishes without creating a node or edge', () => {
+    g.flying.push({ id: 999, type: 'star', color: 'gold', pos: { x: 300, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    g.pointerDown({ x: 300, y: 0 });
+    g.pointerMove({ x: SNAP_RADIUS - 5, y: 0 }); // seed is circle/red — a star can still reach it, no match needed
+    expect(g.previews).toHaveLength(1);
+    g.pointerUp({ x: SNAP_RADIUS - 5, y: 0 }, 1000);
+    expect(g.structure.size).toBe(1); // no new node
+    expect(g.structure.connectionCount).toBe(0); // no new edge
+    expect(g.structure.worth).toBe(0); // no lasting value
+    expect(g.earnings).toBeGreaterThan(0); // still paid out
+    expect(events.some((e) => e.kind === 'connected')).toBe(true);
+  });
+
+  it('detaches a leaf on grab, but re-attaching it without net growth pays nothing (anti-farming)', () => {
     g.flying.push({ id: 999, type: 'circle', color: 'blue', pos: { x: 300, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
     g.pointerDown({ x: 300, y: 0 });
     g.pointerMove({ x: 40, y: 0 });
@@ -62,7 +78,8 @@ describe('Game', () => {
     expect(g.structure.size).toBe(1);
     g.pointerMove({ x: 0, y: 40 });
     g.pointerUp({ x: 0, y: 40 }, 2000);
-    expect(g.earnings).toBe(20); // paid twice
+    expect(g.earnings).toBe(10); // no additional payout for reforming an edge that doesn't exceed the prior high-water mark
+    expect(g.structure.worth).toBe(0);
   });
 
   it('drags the whole structure when grabbing the seed', () => {
@@ -133,6 +150,40 @@ describe('Game', () => {
     expect(events.some((e) => e.kind === 'unlocked' && e.type === 'square')).toBe(true);
   });
 
+  it('excludes a candidate whose tether would cross an existing one, but still connects the others', () => {
+    g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 100, y: 0 }); // seed(0,0)--a(50,0)
+    const t = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 0, y: -100 }).node;
+    g.structure.node(t.id).pos = { x: 25, y: -10 }; // force it just under the seed--a tether
+
+    g.flying.push({ id: 500, type: 'circle', color: 'blue', pos: { x: 25, y: 30 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    expect(g.pointerDown({ x: 25, y: 30 })).toBe(true);
+    g.pointerMove({ x: 25, y: 25 }); // close enough to snap to seed, `a`, and `t` alike
+    expect(g.previews.some((p) => p.targetId === t.id)).toBe(false); // t excluded: would cross seed--a
+    expect(g.previews.length).toBeGreaterThan(0); // seed/a are still reachable without crossing anything
+    g.pointerUp({ x: 25, y: 25 }, 0);
+    expect(g.structure.node(t.id).connections).not.toContain(g.structure.size); // t itself never got the new edge
+  });
+
+  it('leaves a shape undropped when the only nearby valid target requires crossing', () => {
+    // seed(circle,red) with two children: `a` (circle,blue, a candidate for the drag)
+    // and `b` (circle,red, NOT a candidate — square/blue won't match it — purely
+    // there to host the blocking tether via a link to `c`).
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 200, y: 0 }).node;
+    const b = g.structure.attach({ type: 'circle', color: 'red' }, g.structure.seedId, { x: 0, y: 200 }).node;
+    const c = g.structure.attach({ type: 'circle', color: 'red' }, g.structure.seedId, { x: 0, y: -200 }).node;
+    g.structure.node(a.id).pos = { x: 0, y: 100 };
+    g.structure.node(b.id).pos = { x: -30, y: 80 };
+    g.structure.node(c.id).pos = { x: 45, y: 145 };
+    g.structure.link(b.id, c.id); // creates a tether crossing straight through where a new tether to `a` must go
+
+    g.flying.push({ id: 501, type: 'square', color: 'blue', pos: { x: 0, y: 150 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    expect(g.pointerDown({ x: 0, y: 150 })).toBe(true);
+    g.pointerMove({ x: 0, y: 145 }); // near enough to `a` (only color match: blue) to normally snap
+    expect(g.previews.length).toBe(0); // the only candidate requires crossing b--c
+    g.pointerUp({ x: 0, y: 145 }, 0);
+    expect(g.flying.length).toBe(1); // returned to the pool, nothing attached
+  });
+
   it('emits colorUnlocked events when crossing color milestones, and spawns only unlocked colors', () => {
     expect(g.unlockedColorList).toEqual(['red']);
     for (const s of g.flying) expect(s.color).toBe('red');
@@ -146,6 +197,98 @@ describe('Game', () => {
     }
     expect(events.some((e) => e.kind === 'colorUnlocked' && e.color === 'blue')).toBe(true);
     expect(g.unlockedColorList).toContain('blue');
+  });
+});
+
+describe('Game resurrection', () => {
+  it('keeps unlocked shapes/colors even after the structure itself is replaced with a fresh seed', () => {
+    const g = new Game();
+    for (let i = 0; i < 5; i++) {
+      g.flying.push({ id: 3000 + i, type: 'circle', color: 'blue', pos: { x: 300, y: 300 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+      g.pointerDown({ x: 300, y: 300 });
+      const seedPos = g.structure.node(g.structure.seedId).pos;
+      g.pointerMove({ x: seedPos.x + 30, y: seedPos.y });
+      g.pointerUp({ x: seedPos.x + 30, y: seedPos.y }, i * 100);
+    }
+    expect(g.unlocked).toContain('square'); // unlocked at 5 connections
+    const lifetimeBeforeReset = g.lifetimeConnectionCount;
+    expect(lifetimeBeforeReset).toBe(g.structure.connectionCount);
+    expect(lifetimeBeforeReset).toBeGreaterThanOrEqual(5);
+
+    // Simulate a structure reset the way resurrect() will (later tests exercise the
+    // real method) — here we only need lifetimeConnectionCount to be independent of
+    // structure.connectionCount.
+    g.structure = new (g.structure.constructor as new () => typeof g.structure)();
+    expect(g.structure.connectionCount).toBe(0);
+    expect(g.unlocked).toContain('square'); // still unlocked — driven by lifetimeConnectionCount, not the fresh structure
+    expect(g.lifetimeConnectionCount).toBe(lifetimeBeforeReset); // untouched by the structure swap
+  });
+
+  it('canResurrect flips on at RESURRECT_THRESHOLD connections, resurrect() resets the structure but keeps currency/unlocks/boosts', () => {
+    const g = new Game();
+    expect(g.canResurrect).toBe(false);
+
+    g.structure.connectionCount = RESURRECT_THRESHOLD;
+    expect(g.canResurrect).toBe(true);
+
+    g.earnings = 500;
+    g.shards = 200;
+    g.boosts.overflowPocket = true;
+    g.lifetimeConnectionCount = 150;
+
+    g.resurrect();
+
+    expect(g.resurrections).toBe(1);
+    expect(g.structure.connectionCount).toBe(0);
+    expect(g.structure.size).toBe(1); // back to a single seed
+    expect(g.canResurrect).toBe(false); // must regrow to the threshold again
+    expect(g.earnings).toBe(500); // untouched
+    expect(g.shards).toBe(200); // untouched
+    expect(g.boosts.overflowPocket).toBe(true); // untouched
+    expect(g.lifetimeConnectionCount).toBe(150); // untouched — unlocks survive
+  });
+
+  it('emits lifetimeConnectionCount on the stats event, distinct from the current structure\'s connections', () => {
+    const g = new Game();
+    let last: GameEvent | null = null;
+    g.on((e) => { if (e.kind === 'stats') last = e; });
+
+    g.flying.push({ id: 5000, type: 'circle', color: 'blue', pos: { x: 300, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    g.pointerDown({ x: 300, y: 0 });
+    const seedPos = g.structure.node(g.structure.seedId).pos;
+    g.pointerMove({ x: seedPos.x + 30, y: seedPos.y });
+    g.pointerUp({ x: seedPos.x + 30, y: seedPos.y }, 0);
+
+    expect(last).not.toBeNull();
+    expect((last as unknown as { lifetimeConnectionCount: number }).lifetimeConnectionCount).toBe(1);
+
+    g.structure.connectionCount = RESURRECT_THRESHOLD;
+    g.resurrect();
+    expect((last as unknown as { lifetimeConnectionCount: number }).lifetimeConnectionCount).toBe(1); // unaffected by the reset
+    expect((last as unknown as { connections: number }).connections).toBe(0); // structure itself did reset
+  });
+
+  it('resurrect() is a no-op below the threshold', () => {
+    const g = new Game();
+    const before = g.structure.seedId;
+    g.resurrect();
+    expect(g.resurrections).toBe(0);
+    expect(g.structure.seedId).toBe(before);
+  });
+
+  it('applies the prestige multiplier to earnings and shards on every subsequent connection, chest reward included', () => {
+    const g = new Game();
+    g.resurrections = 1; // +10%, as if already resurrected once
+
+    g.flying.push({ id: 4000, type: 'circle', color: 'blue', pos: { x: 300, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    g.pointerDown({ x: 300, y: 0 });
+    const seedPos = g.structure.node(g.structure.seedId).pos;
+    g.pointerMove({ x: seedPos.x + 30, y: seedPos.y });
+    g.pointerUp({ x: seedPos.x + 30, y: seedPos.y }, 0);
+
+    // Base circle-vs-red-seed partial match payout is 10 (see the 'attaches a valid shape' test in structure.spec.ts) -> with +10% -> 11.
+    expect(g.earnings).toBe(11);
+    expect(g.shards).toBe(Math.round(Math.round(10 * 0.2) * 1.1)); // SHARD_RATE = 0.2
   });
 });
 
@@ -246,6 +389,26 @@ describe('Game shop', () => {
     g.shards = def.baseCost + def.costPerLevel; // exact cost for level 2
     expect(g.buyStackableBoost('magneticPull')).toBe(true);
     expect(g.boosts.magneticPullLevel).toBe(2);
+  });
+
+  it('buys chest magnet exactly once', () => {
+    const g = new Game();
+    g.shards = PERMANENT_BOOSTS.chestMagnet.cost;
+    expect(g.buyPermanentBoost('chestMagnet')).toBe(true);
+    expect(g.boosts.chestMagnet).toBe(true);
+    expect(g.shards).toBe(0);
+    g.shards = 1000;
+    expect(g.buyPermanentBoost('chestMagnet')).toBe(false); // already owned
+    expect(g.shards).toBe(1000);
+  });
+
+  it('stacks star chance with escalating cost, up to its max level', () => {
+    const g = new Game();
+    const def = STACKABLE_BOOSTS.starChance;
+    g.shards = def.baseCost;
+    expect(g.buyStackableBoost('starChance')).toBe(true);
+    expect(g.boosts.starChanceLevel).toBe(1);
+    expect(g.shards).toBe(0);
   });
 });
 
@@ -433,5 +596,180 @@ describe('Game chests', () => {
     g.pointerUp({ x: 0, y: 5 }, 0);
     for (const n of nodes) expect(g.structure.nodes.has(n.id)).toBe(false);
     expect(g.shards).toBe(500);
+  });
+});
+
+describe('Game hazards', () => {
+  it('never spawns wormholes or enemies before HAZARD_UNLOCK_THRESHOLD lifetime connections', () => {
+    const g = new Game();
+    for (let i = 0; i < 200; i++) g.update(1, i * 1000, view);
+    expect(g.wormholes.length).toBe(0);
+    expect(g.enemies.length).toBe(0);
+  });
+
+  it('can spawn wormholes and enemies once HAZARD_UNLOCK_THRESHOLD lifetime connections is reached', () => {
+    const g = new Game();
+    g.lifetimeConnectionCount = HAZARD_UNLOCK_THRESHOLD;
+    let sawHazard = false;
+    // Both hazard types also despawn on their own lifetime if never triggered, so
+    // check across the whole run rather than only at the end.
+    for (let i = 0; i < 300; i++) {
+      g.update(1, i * 1000, view);
+      if (g.wormholes.length + g.enemies.length > 0) sawHazard = true;
+    }
+    expect(sawHazard).toBe(true);
+  });
+
+  const stationaryWormhole = (overrides: Partial<Wormhole> = {}): Wormhole => ({
+    id: 1, pos: { x: 100, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0,
+    spawnedAt: 0, eatTarget: 1, eatenCount: 0, ...overrides,
+  });
+
+  it('eats the node it touches instantly, with no countdown; despawns once it reaches its eatTarget', () => {
+    const g = new Game();
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 100, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 100, y: 0 }; // dead center of the wormhole — inside the core radius
+    g.wormholes.push(stationaryWormhole({ eatTarget: 1 }));
+
+    g.update(0.05, 50, view); // a single, tiny tick — instant, no timer to wait out
+    expect(g.structure.nodes.has(a.id)).toBe(false);
+    expect(g.wormholes.length).toBe(0); // eatTarget of 1 reached -> collapses
+  });
+
+  it('a wormhole keeps hunting until it reaches its eatTarget, eating more than one node one at a time', () => {
+    const g = new Game();
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 100, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 100, y: 0 };
+    const b = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: -100, y: 0 }).node;
+    g.structure.node(b.id).pos = { x: 100, y: 0 }; // co-located so the wormhole doesn't need to move to reach it next
+    g.wormholes.push(stationaryWormhole({ eatTarget: 2 }));
+
+    g.update(0.1, 100, view); // eats one, keeps hunting
+    expect(g.wormholes.length).toBe(1); // not yet at eatTarget
+    expect(g.wormholes[0].eatenCount).toBe(1);
+    g.update(0.1, 200, view); // eats the second
+    expect(g.wormholes.length).toBe(0); // eatTarget of 2 reached -> collapses
+    expect(g.structure.nodes.has(a.id)).toBe(false);
+    expect(g.structure.nodes.has(b.id)).toBe(false);
+  });
+
+  it('emits wormholeCollapsed when it finally despawns', () => {
+    const g = new Game();
+    const events: GameEvent[] = [];
+    g.on((e) => events.push(e));
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 100, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 100, y: 0 };
+    g.wormholes.push(stationaryWormhole({ eatTarget: 1 }));
+    g.update(0.1, 100, view);
+    expect(events.some((e) => e.kind === 'wormholeCollapsed')).toBe(true);
+  });
+
+  it('never targets the seed, even if it sits directly on top of it', () => {
+    const g = new Game();
+    g.wormholes.push(stationaryWormhole({ pos: { ...g.structure.node(g.structure.seedId).pos } }));
+    for (let i = 0; i < 100; i++) g.update(1, i * 1000, view);
+    expect(g.structure.nodes.has(g.structure.seedId)).toBe(true);
+  });
+
+  it('a wormhole never steals a node that would orphan another, even sitting right on top of it', () => {
+    const g = new Game();
+    const hub = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 100, y: 0 }).node;
+    g.structure.node(hub.id).pos = { x: 100, y: 0 };
+    const leaf = g.structure.attach({ type: 'circle', color: 'blue' }, hub.id, { x: 200, y: 0 }).node;
+    g.wormholes.push(stationaryWormhole({ pos: { x: 100, y: 0 }, eatTarget: 1 }));
+
+    g.update(0.1, 100, view);
+    expect(g.structure.nodes.has(hub.id)).toBe(true); // skipped — taking it would orphan the leaf
+    expect(g.structure.nodes.has(leaf.id)).toBe(true);
+    expect(g.wormholes[0].eatenCount).toBe(0);
+    expect(g.wormholes.length).toBe(1);
+  });
+
+  const testEnemy = (overrides: Partial<Enemy> = {}): Enemy => ({
+    id: 1, pos: { x: 300, y: 300 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, hex: '#ff4d5e',
+    requirement: { kind: 'color', value: 'blue' }, feedsReceived: 0, expiresAt: 100000, eatTarget: 1, eatenCount: 0, ...overrides,
+  });
+
+  it('an enemy steers toward the nearest non-seed node and steals exactly that node on contact', () => {
+    const g = new Game();
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 300, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 300, y: 0 }; // place it at a known spot for the distance check below
+    g.enemies.push(testEnemy({ pos: { x: 305, y: 0 }, requirement: { kind: 'color', value: 'green' } }));
+    g.update(0.1, 100, view);
+    expect(g.structure.nodes.has(a.id)).toBe(false);
+    expect(g.enemies.length).toBe(0); // eatTarget of 1 reached -> flees
+  });
+
+  it('an enemy keeps hunting until it reaches its eatTarget, eating more than one node one at a time', () => {
+    const g = new Game();
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 300, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 300, y: 0 };
+    const b = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: -300, y: 0 }).node;
+    g.structure.node(b.id).pos = { x: 300, y: 0 }; // co-located so the enemy doesn't need to move to reach it next
+    g.enemies.push(testEnemy({ pos: { x: 300, y: 0 }, eatTarget: 2 }));
+
+    g.update(0.1, 100, view); // eats one, keeps hunting
+    expect(g.enemies.length).toBe(1); // not yet at eatTarget
+    expect(g.enemies[0].eatenCount).toBe(1);
+    g.update(0.1, 200, view); // eats the second
+    expect(g.enemies.length).toBe(0); // eatTarget of 2 reached -> flees
+    expect(g.structure.nodes.has(a.id)).toBe(false);
+    expect(g.structure.nodes.has(b.id)).toBe(false);
+  });
+
+  it('an eatTarget of 0 means it never steals, only drifts until fed off or expired', () => {
+    const g = new Game();
+    const a = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 300, y: 0 }).node;
+    g.structure.node(a.id).pos = { x: 300, y: 0 };
+    g.enemies.push(testEnemy({ pos: { x: 300, y: 0 }, eatTarget: 0 }));
+    g.update(0.1, 100, view);
+    expect(g.structure.nodes.has(a.id)).toBe(true);
+    expect(g.enemies.length).toBe(1); // still around, harmlessly hovering
+  });
+
+  it('an enemy never steals a node that would orphan another, even sitting right on top of it', () => {
+    const g = new Game();
+    const hub = g.structure.attach({ type: 'circle', color: 'blue' }, g.structure.seedId, { x: 300, y: 0 }).node;
+    g.structure.node(hub.id).pos = { x: 300, y: 0 };
+    const leaf = g.structure.attach({ type: 'circle', color: 'blue' }, hub.id, { x: 400, y: 0 }).node;
+    g.enemies.push(testEnemy({ pos: { x: 300, y: 0 } }));
+
+    g.update(0.1, 100, view);
+    expect(g.structure.nodes.has(hub.id)).toBe(true); // skipped — taking it would orphan the leaf
+    expect(g.structure.nodes.has(leaf.id)).toBe(true);
+    expect(g.enemies.length).toBe(1);
+    expect(g.enemies[0].eatenCount).toBe(0);
+  });
+
+  it('an enemy that never reaches the structure expires harmlessly', () => {
+    const g = new Game();
+    g.enemies.push(testEnemy({ pos: { x: 5000, y: 5000 }, requirement: { kind: 'color', value: 'green' }, expiresAt: 500 }));
+    g.update(0.1, 1000, view); // past its expiresAt
+    expect(g.enemies.length).toBe(0);
+    expect(g.structure.size).toBe(1); // untouched
+  });
+
+  it('feeding an enemy a matching flying shape increments feedsReceived; enough feeds repels it with a shard reward', () => {
+    const g = new Game();
+    const enemy = testEnemy({ feedsReceived: ENEMY_REPEL_THRESHOLD - 1 });
+    g.enemies.push(enemy);
+    g.flying.push({ id: 1, type: 'circle', color: 'blue', pos: { x: 100, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    g.pointerDown({ x: 100, y: 0 });
+    g.pointerMove({ ...enemy.pos });
+    g.pointerUp({ ...enemy.pos }, 0);
+    expect(g.enemies.length).toBe(0); // repelled
+    expect(g.shards).toBe(ENEMY_REPEL_REWARD);
+  });
+
+  it('feeding an enemy a shape that does not match its requirement does nothing', () => {
+    const g = new Game();
+    const enemy = testEnemy();
+    g.enemies.push(enemy);
+    g.flying.push({ id: 1, type: 'circle', color: 'green', pos: { x: 100, y: 0 }, vel: { x: 0, y: 0 }, wobblePhase: 0, wobbleAmp: 0, expiresAt: null });
+    g.pointerDown({ x: 100, y: 0 });
+    g.pointerMove({ ...enemy.pos });
+    g.pointerUp({ ...enemy.pos }, 0);
+    expect(g.enemies[0].feedsReceived).toBe(0);
+    expect(g.flying.length).toBe(1); // returned to the pool — no match for the enemy, and too far from any structure node
   });
 });

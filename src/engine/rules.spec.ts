@@ -16,6 +16,10 @@ describe('connection rules', () => {
     expect(isPerfectMatch({ type: 'circle', color: 'red' }, { type: 'circle', color: 'red' })).toBe(true);
     expect(isPerfectMatch({ type: 'circle', color: 'red' }, { type: 'circle', color: 'blue' })).toBe(false);
   });
+  it('a star can connect to any node regardless of type or color', () => {
+    expect(canConnect({ type: 'star', color: 'gold' }, { type: 'square', color: 'red' })).toBe(true);
+    expect(canConnect({ type: 'hexagon', color: 'purple' }, { type: 'star', color: 'gold' })).toBe(true);
+  });
 });
 
 describe('hubMultiplier', () => {

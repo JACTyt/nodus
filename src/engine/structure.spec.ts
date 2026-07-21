@@ -92,6 +92,45 @@ describe('Structure', () => {
     expect(s.connectionCount).toBe(1);
   });
 
+  it('pays nothing for a reattach that does not represent genuine growth (anti-farming for earnings/worth)', () => {
+    const s = Structure.createWithSeed();
+    const first = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
+    expect(first.payout).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) {
+      const leaf = [...s.nodes.values()].find((n) => n.id !== s.seedId)!;
+      const shape = s.detach(leaf.id);
+      const r = s.attach(shape, s.seedId, at(100, 0));
+      expect(r.payout).toBe(0);
+      expect(r.node.value).toBe(0);
+    }
+    expect(s.worth).toBe(0); // no accumulated worth from repeated no-op reconnects
+  });
+
+  it('still pays out genuinely new growth after a no-op reattach cycle', () => {
+    const s = Structure.createWithSeed();
+    const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
+    s.detach(a.node.id);
+    const noop = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
+    expect(noop.payout).toBe(0);
+    const fresh = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(-100, 0));
+    expect(fresh.payout).toBeGreaterThan(0);
+    expect(s.worth).toBe(fresh.payout);
+  });
+
+  it('pays nothing via link() for a reconnect that does not exceed the connectionCount high-water mark', () => {
+    const s = Structure.createWithSeed();
+    const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
+    const b = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(-100, 0));
+    s.detach(b.node.id);
+    // reattach as a plain attach (edge count back to 2, still <= high-water mark of 2) — no payout
+    const reattached = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(-100, 0));
+    expect(reattached.payout).toBe(0);
+    // genuinely growing beyond the high-water mark of 2 still pays, regardless of target
+    const c = s.attach({ type: 'circle', color: 'purple' }, a.node.id, at(150, 50));
+    expect(c.payout).toBeGreaterThan(0);
+    expect(s.connectionCount).toBe(3);
+  });
+
   it('only detaches leaves, never the seed', () => {
     const s = Structure.createWithSeed();
     const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
@@ -303,6 +342,31 @@ describe('Structure.attachMulti', () => {
   });
 });
 
+describe('Structure.burstStar', () => {
+  it('pays out against each target based on their current hub level, without creating a node or an edge', () => {
+    const s = Structure.createWithSeed();
+    const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0)).node;
+    const before = s.size;
+    const beforeCount = s.connectionCount;
+    const beforeWorth = s.worth;
+
+    const results = s.burstStar({ type: 'star', color: 'gold' }, [s.seedId, a.id]);
+
+    expect(results).toHaveLength(2);
+    expect(results.every((r) => r.payout > 0)).toBe(true);
+    expect(s.size).toBe(before); // no new node
+    expect(s.connectionCount).toBe(beforeCount); // no new edge
+    expect(s.worth).toBe(beforeWorth); // no lasting value added
+    expect(s.node(s.seedId).connections).not.toContain(a.id + 1000); // sanity: nothing bogus got linked
+  });
+
+  it('can burst against a node of any type/color, unlike a normal attach', () => {
+    const s = Structure.createWithSeed(); // seed is circle/red
+    const results = s.burstStar({ type: 'star', color: 'gold' }, [s.seedId]);
+    expect(results[0].payout).toBeGreaterThan(0);
+  });
+});
+
 describe('Structure.link', () => {
   it('wires two existing nodes together and pays out based on the target\'s pre-link connections', () => {
     const s = Structure.createWithSeed();
@@ -331,5 +395,33 @@ describe('Structure.link', () => {
     const s = Structure.createWithSeed();
     const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0));
     expect(s.canLink(s.seedId, a.node.id)).toBe(false); // already connected via the original attach
+  });
+
+  it('rejects a link whose tether would cross an existing one', () => {
+    const s = Structure.createWithSeed();
+    const a = s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0)); // seed(0,0)--a(50,0)
+    const c = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(0, -100));
+    const d = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(0, 100));
+    // Force c/d into a vertical line that crosses the horizontal seed--a tether.
+    s.node(c.node.id).pos = { x: 25, y: -50 };
+    s.node(d.node.id).pos = { x: 25, y: 50 };
+    expect(s.wouldCross({ x: 25, y: -50 }, { x: 25, y: 50 })).toBe(true);
+    expect(s.canLink(c.node.id, d.node.id)).toBe(false);
+    expect(() => s.link(c.node.id, d.node.id)).toThrow();
+    void a; // referenced only to document why the crossing exists
+  });
+
+  it('allows a link whose tether does not cross anything', () => {
+    const s = Structure.createWithSeed();
+    s.attach({ type: 'circle', color: 'blue' }, s.seedId, at(100, 0)); // seed(0,0)--a(50,0)
+    const c = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(0, -100));
+    const d = s.attach({ type: 'circle', color: 'green' }, s.seedId, at(0, 100));
+    // Place c/d well off to one side, clear of the seed and the seed--a tether,
+    // rather than directly above/below the seed (which would put the c--d line
+    // through the seed itself — a real intersection, just not one this test means to check).
+    s.node(c.node.id).pos = { x: 300, y: -50 };
+    s.node(d.node.id).pos = { x: 300, y: 50 };
+    expect(s.wouldCross(c.node.pos, d.node.pos)).toBe(false);
+    expect(s.canLink(c.node.id, d.node.id)).toBe(true);
   });
 });

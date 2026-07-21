@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CHEST_TIERS, STAR_LIFETIME_S } from './config';
 import {
-  createChest, createFlyingShape, driftChestFrom, driftFrom, isExpired, isFarOutside, pickChestSize, pickType,
-  spawnIntervalSeconds, updateFlying,
+  CHEST_TIERS, ENEMY_HEXES, ENEMY_LIFETIME_S, ENEMY_MAX_EAT_TARGET, ENEMY_MIN_EAT_TARGET, STAR_LIFETIME_S,
+  WORMHOLE_MAX_EAT_TARGET, WORMHOLE_MIN_EAT_TARGET,
+} from './config';
+import {
+  createChest, createEnemy, createFlyingShape, createWormhole, driftChestFrom, driftFrom, isExpired, isFarOutside,
+  pickChestSize, pickType, spawnIntervalSeconds, updateFlying,
 } from './spawner';
 import { Rect } from './types';
 
@@ -26,6 +29,10 @@ describe('pickType', () => {
   it('returns star when unlocked and roll is under STAR_CHANCE', () => {
     expect(pickType(['circle', 'star'], rngOf(0.0))).toBe('star');
     expect(pickType(['circle', 'star'], rngOf(0.99, 0.5))).toBe('circle');
+  });
+  it('accepts an overridden star chance (e.g. from the Star Chance boost)', () => {
+    expect(pickType(['circle', 'star'], rngOf(0.15), 0.2)).toBe('star'); // under the boosted 0.2, above default 0.08
+    expect(pickType(['circle', 'star'], rngOf(0.15))).not.toBe('star'); // same roll, default chance -> not a star
   });
 });
 
@@ -77,6 +84,13 @@ describe('createChest / driftChestFrom', () => {
     expect(CHEST_TIERS.large.feedCount).toBe(5);
   });
 
+  it('never requires a star, even when star is in the unlocked pool (a burst star can never sit in a structure to feed one)', () => {
+    for (let i = 0; i < 50; i++) {
+      const c = createChest(['circle', 'star'], ['red'], view, Math.random);
+      if (c.requirement.kind === 'type') expect(c.requirement.value).not.toBe('star');
+    }
+  });
+
   it('driftChestFrom keeps the same id/size/requirement/feedCount/reward but gives fresh motion', () => {
     const c = createChest(['circle'], ['red'], view, Math.random);
     const moved = driftChestFrom({ x: 10, y: 20 }, c, Math.random);
@@ -107,5 +121,47 @@ describe('flight update and lifecycle', () => {
     expect(isFarOutside(s, view)).toBe(false);
     s.pos.x = view.x + view.w + 200;
     expect(isFarOutside(s, view)).toBe(true);
+  });
+});
+
+describe('createWormhole', () => {
+  it('spawns inside the visible view (unlike off-screen chests/shapes), with a nonzero drift velocity', () => {
+    const w = createWormhole(view, 1000, Math.random);
+    expect(w.pos.x).toBeGreaterThanOrEqual(view.x);
+    expect(w.pos.x).toBeLessThanOrEqual(view.x + view.w);
+    expect(w.pos.y).toBeGreaterThanOrEqual(view.y);
+    expect(w.pos.y).toBeLessThanOrEqual(view.y + view.h);
+    expect(w.spawnedAt).toBe(1000);
+    expect(Math.hypot(w.vel.x, w.vel.y)).toBeGreaterThan(0);
+  });
+
+  it('rolls an eatTarget within [WORMHOLE_MIN_EAT_TARGET, WORMHOLE_MAX_EAT_TARGET], eatenCount starting at 0', () => {
+    for (let i = 0; i < 30; i++) {
+      const w = createWormhole(view, 0, Math.random);
+      expect(w.eatTarget).toBeGreaterThanOrEqual(WORMHOLE_MIN_EAT_TARGET);
+      expect(w.eatTarget).toBeLessThanOrEqual(WORMHOLE_MAX_EAT_TARGET);
+      expect(w.eatenCount).toBe(0);
+    }
+  });
+});
+
+describe('createEnemy', () => {
+  it('spawns outside the view with a matching requirement drawn from the unlocked pool, and a color from ENEMY_HEXES', () => {
+    const e = createEnemy(['circle'], ['red'], view, 1000, Math.random);
+    const inside = e.pos.x > view.x && e.pos.x < view.x + view.w && e.pos.y > view.y && e.pos.y < view.y + view.h;
+    expect(inside).toBe(false);
+    expect(e.feedsReceived).toBe(0);
+    expect(e.expiresAt).toBe(1000 + ENEMY_LIFETIME_S * 1000);
+    expect(['type', 'color']).toContain(e.requirement.kind);
+    expect(ENEMY_HEXES).toContain(e.hex);
+  });
+
+  it('rolls an eatTarget within [ENEMY_MIN_EAT_TARGET, ENEMY_MAX_EAT_TARGET], eatenCount starting at 0', () => {
+    for (let i = 0; i < 30; i++) {
+      const e = createEnemy(['circle'], ['red'], view, 0, Math.random);
+      expect(e.eatTarget).toBeGreaterThanOrEqual(ENEMY_MIN_EAT_TARGET);
+      expect(e.eatTarget).toBeLessThanOrEqual(ENEMY_MAX_EAT_TARGET);
+      expect(e.eatenCount).toBe(0);
+    }
   });
 });

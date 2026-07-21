@@ -2,6 +2,7 @@ import { BASE_VALUE, HUB_BONUS_PER_CONNECTION, HUB_MULTIPLIER_CAP, PERFECT_MULTI
 import { ShapeLike } from './types';
 
 export function canConnect(a: ShapeLike, b: ShapeLike): boolean {
+  if (a.type === 'star' || b.type === 'star') return true; // stars burst against anything, no match required
   return a.type === b.type || a.color === b.color;
 }
 

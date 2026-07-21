@@ -33,6 +33,23 @@ export function unlockedColors(connectionCount: number): ShapeColor[] {
   return COLOR_UNLOCKS.filter((u) => connectionCount >= u.atConnections).map((u) => u.color);
 }
 
+// Shapes and colors unlock on the same progression track from the player's point
+// of view, so the HUD shows one combined "next thing" rather than two separate
+// counters.
+export type UnlockEvent =
+  | { kind: 'shape'; type: ShapeType; atConnections: number }
+  | { kind: 'color'; color: ShapeColor; atConnections: number };
+
+const ALL_UNLOCKS: readonly UnlockEvent[] = [
+  ...UNLOCKS.map((u) => ({ kind: 'shape' as const, type: u.type, atConnections: u.atConnections })),
+  ...COLOR_UNLOCKS.map((u) => ({ kind: 'color' as const, color: u.color, atConnections: u.atConnections })),
+].sort((a, b) => a.atConnections - b.atConnections);
+
+export function nextUnlockEvent(connectionCount: number): (UnlockEvent & { remaining: number }) | null {
+  const next = ALL_UNLOCKS.find((u) => u.atConnections > connectionCount);
+  return next ? { ...next, remaining: next.atConnections - connectionCount } : null;
+}
+
 export const COLOR_HEX: Record<ShapeColor, string> = {
   red: '#ff4d5e', blue: '#4aa8ff', green: '#3ce07d', purple: '#b06cff', gold: '#ffd34d',
 };
@@ -99,10 +116,13 @@ export interface CosmeticOption { id: string; slot: CosmeticSlot; label: string;
 export const COSMETICS: readonly CosmeticOption[] = [
   { id: 'tether-classic', slot: 'tether', label: 'Classic', cost: 0 },
   { id: 'tether-aurora', slot: 'tether', label: 'Aurora', cost: 500 },
+  { id: 'tether-ember', slot: 'tether', label: 'Ember', cost: 550 },
   { id: 'glow-standard', slot: 'glow', label: 'Standard', cost: 0 },
   { id: 'glow-intense', slot: 'glow', label: 'Intense', cost: 400 },
+  { id: 'glow-prism', slot: 'glow', label: 'Prism', cost: 500 },
   { id: 'particle-spark', slot: 'particle', label: 'Spark', cost: 0 },
   { id: 'particle-confetti', slot: 'particle', label: 'Confetti', cost: 450 },
+  { id: 'particle-fireworks', slot: 'particle', label: 'Fireworks', cost: 500 },
 ];
 
 export const DEFAULT_COSMETICS: Record<CosmeticSlot, string> = {
@@ -111,17 +131,19 @@ export const DEFAULT_COSMETICS: Record<CosmeticSlot, string> = {
 
 // --- Shop: boosts ----------------------------------------------------------------
 
-export type PermanentBoostId = 'overflowPocket' | 'earlyBloomer';
-export type StackableBoostId = 'quickDraw' | 'magneticPull';
+export type PermanentBoostId = 'overflowPocket' | 'earlyBloomer' | 'chestMagnet';
+export type StackableBoostId = 'quickDraw' | 'magneticPull' | 'starChance';
 
 export const PERMANENT_BOOSTS: Record<PermanentBoostId, { label: string; cost: number }> = {
   overflowPocket: { label: 'Overflow Pocket (+20 max flying shapes)', cost: 600 },
   earlyBloomer: { label: 'Early Bloomer (next unlock is 10 connections sooner)', cost: 800 },
+  chestMagnet: { label: 'Chest Magnet (+1 max chests on screen)', cost: 700 },
 };
 
 export const STACKABLE_BOOSTS: Record<StackableBoostId, { label: string; baseCost: number; costPerLevel: number; maxLevel: number }> = {
   quickDraw: { label: 'Quick Draw (spawn floor -0.05s per level)', baseCost: 400, costPerLevel: 150, maxLevel: 5 },
   magneticPull: { label: 'Magnetic Pull (+8 snap radius per level)', baseCost: 300, costPerLevel: 150, maxLevel: 5 },
+  starChance: { label: 'Star Chance (+2% gold star spawn odds per level)', baseCost: 450, costPerLevel: 200, maxLevel: 5 },
 };
 
 export function stackableBoostCost(id: StackableBoostId, currentLevel: number): number {
@@ -134,10 +156,15 @@ export interface BoostState {
   earlyBloomerType: ShapeType | null;
   quickDrawLevel: number;
   magneticPullLevel: number;
+  chestMagnet: boolean;
+  starChanceLevel: number;
 }
 
 export function defaultBoostState(): BoostState {
-  return { overflowPocket: false, earlyBloomerType: null, quickDrawLevel: 0, magneticPullLevel: 0 };
+  return {
+    overflowPocket: false, earlyBloomerType: null, quickDrawLevel: 0, magneticPullLevel: 0,
+    chestMagnet: false, starChanceLevel: 0,
+  };
 }
 
 const OVERFLOW_POCKET_BONUS = 20;
@@ -145,6 +172,8 @@ const MAGNETIC_PULL_BONUS_PER_LEVEL = 8;
 const QUICK_DRAW_REDUCTION_PER_LEVEL = 0.05;
 const QUICK_DRAW_ABSOLUTE_FLOOR = 0.15;
 export const EARLY_BLOOMER_REDUCTION = 10;
+const CHEST_MAGNET_BONUS = 1;
+const STAR_CHANCE_BONUS_PER_LEVEL = 0.02;
 
 export function effectiveSnapRadius(boosts: BoostState): number {
   return SNAP_RADIUS + boosts.magneticPullLevel * MAGNETIC_PULL_BONUS_PER_LEVEL;
@@ -152,6 +181,14 @@ export function effectiveSnapRadius(boosts: BoostState): number {
 
 export function effectiveMaxFlying(boosts: BoostState): number {
   return MAX_FLYING + (boosts.overflowPocket ? OVERFLOW_POCKET_BONUS : 0);
+}
+
+export function effectiveMaxChests(boosts: BoostState): number {
+  return MAX_CHESTS + (boosts.chestMagnet ? CHEST_MAGNET_BONUS : 0);
+}
+
+export function effectiveStarChance(boosts: BoostState): number {
+  return STAR_CHANCE + boosts.starChanceLevel * STAR_CHANCE_BONUS_PER_LEVEL;
 }
 
 export function effectiveSpawnFloor(boosts: BoostState): number {
@@ -189,3 +226,41 @@ export const CHEST_TIERS: Record<ChestSize, ChestTierDef> = {
   medium: { feedCount: 3, rewardMin: 150, rewardMax: 280, weight: 30 },
   large: { feedCount: 5, rewardMin: 350, rewardMax: 600, weight: 10 },
 };
+
+// --- Resurrection (prestige) --------------------------------------------------
+
+export const RESURRECT_THRESHOLD = 150; // connections needed (in the *current* structure) to unlock Resurrect
+export const PRESTIGE_BONUS_PER_RESURRECTION = 0.1; // +10% earnings & shards per resurrection, stacking linearly
+
+export function prestigeMultiplier(resurrections: number): number {
+  return 1 + PRESTIGE_BONUS_PER_RESURRECTION * resurrections;
+}
+
+// --- Hazards ---------------------------------------------------------------------
+
+// Once the structure has ever reached this many lifetime connections, hazards start
+// spawning — lifetime, not per-structure, so hazards stay unlocked across a
+// resurrection just like shapes/colors do.
+export const HAZARD_UNLOCK_THRESHOLD = 50;
+
+export const WORMHOLE_SPAWN_MIN_S = 40;
+export const WORMHOLE_SPAWN_MAX_S = 70;
+export const WORMHOLE_LIFETIME_S = 35;      // despawns harmlessly if never triggered
+export const WORMHOLE_GLOW_RADIUS = SHAPE_RADIUS * 4; // purely decorative now — glow/particle-effect scale, not a gameplay boundary
+export const WORMHOLE_CORE_RADIUS = SHAPE_RADIUS * 1.4;   // the visible vortex itself — reaching it steals instantly, no countdown
+export const WORMHOLE_SPEED = 18;           // px/s — slower ambient drift than chests/enemies, but no longer stationary
+export const WORMHOLE_MIN_EAT_TARGET = 1;
+export const WORMHOLE_MAX_EAT_TARGET = 3;   // eats a random count in [MIN, MAX] nodes across its lifetime before collapsing
+export const MAX_WORMHOLES = 1;
+
+export const ENEMY_SPAWN_MIN_S = 60;
+export const ENEMY_SPAWN_MAX_S = 100;
+export const ENEMY_LIFETIME_S = 45;         // despawns harmlessly if it never reaches the structure or gets fed enough
+export const ENEMY_SPEED = 30;              // px/s, deliberately slow so a distracted player still has time to react
+export const ENEMY_REPEL_THRESHOLD = 3;     // matching shapes needed to drive it off
+export const ENEMY_REPEL_REWARD = 30;       // shards for successfully repelling one
+export const ENEMY_MIN_EAT_TARGET = 0;
+export const ENEMY_MAX_EAT_TARGET = 5;      // eats a random count in [MIN, MAX] nodes (one at a time) before fleeing on its own
+export const MAX_ENEMIES = 1;
+// Varied per spawn so repeat encounters don't all look identical — reds/oranges/purples read as hostile.
+export const ENEMY_HEXES = ['#ff4d5e', '#ff7a3d', '#c9396b', '#a83fd6'] as const;

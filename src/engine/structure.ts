@@ -1,4 +1,5 @@
 import { MIN_NODE_SEPARATION, NODE_SPACING } from './config';
+import { segmentsProperlyIntersect } from './geometry';
 import { canConnect, connectionPayout, isPerfectMatch } from './rules';
 import { ShapeColor, ShapeLike, ShapeType, StructureNode, Vec2 } from './types';
 
@@ -116,11 +117,12 @@ export class Structure {
     for (const id of targetIds) {
       if (!canConnect(shape, this.node(id))) throw new Error(`invalid connection to ${id}`);
     }
+    const beforeCount = this.connectionCount;
     const node: StructureNode = {
       id: this.nextId++, type: shape.type, color: shape.color,
       pos: this.attachPosition(targetIds[0], dropPos), connections: [], value: 0,
     };
-    const results: MultiAttachResult['results'] = [];
+    const rawResults: MultiAttachResult['results'] = [];
     let totalValue = 0;
     for (const targetId of targetIds) {
       const target = this.node(targetId);
@@ -128,12 +130,35 @@ export class Structure {
       node.connections.push(target.id);
       target.connections.push(node.id);
       totalValue += payout;
-      results.push({ targetId, payout, perfect: isPerfectMatch(shape, target) });
+      rawResults.push({ targetId, payout, perfect: isPerfectMatch(shape, target) });
     }
-    node.value = totalValue;
     this.nodes.set(node.id, node);
     this.bumpConnectionCount();
+    // Only pays out if this action pushes live edges past their all-time high-water
+    // mark. Re-dropping a shape back onto the structure without net growth (e.g. a
+    // detach+reattach cycle) forms the edge but earns nothing — otherwise earnings,
+    // shards and worth could all be farmed for free by cycling the same shape.
+    const genuineGrowth = this.connectionCount > beforeCount;
+    node.value = genuineGrowth ? totalValue : 0;
+    const results = genuineGrowth ? rawResults : rawResults.map((r) => ({ ...r, payout: 0 }));
     return { node, results };
+  }
+
+  /**
+   * A star doesn't join the structure — it bursts against whichever nearby nodes
+   * it touches (any type/color, no match required) and vanishes, so it never
+   * becomes a node, an edge, or lasting worth. Payout still scales with each
+   * target's current hub level, same formula as a normal attach.
+   */
+  burstStar(shape: ShapeLike, targetIds: number[]): Array<{ targetId: number; payout: number; perfect: boolean }> {
+    return targetIds.map((targetId) => {
+      const target = this.node(targetId);
+      return {
+        targetId,
+        payout: connectionPayout(shape, target, target.connections.length),
+        perfect: isPerfectMatch(shape, target),
+      };
+    });
   }
 
   attach(shape: ShapeLike, targetId: number, dropPos: Vec2): AttachResult {
@@ -148,18 +173,34 @@ export class Structure {
     const b = this.nodes.get(idB);
     if (!a || !b) return false;
     if (!canConnect(a, b)) return false;
-    return !a.connections.includes(idB);
+    if (a.connections.includes(idB)) return false;
+    return !this.wouldCross(a.pos, b.pos);
+  }
+
+  /** True if the segment p1-p2 would visually cross an already-drawn tether (sharing an endpoint doesn't count). */
+  wouldCross(p1: Vec2, p2: Vec2): boolean {
+    for (const n of this.nodes.values()) {
+      for (const otherId of n.connections) {
+        if (otherId < n.id) continue; // each edge once
+        const o = this.node(otherId);
+        if (segmentsProperlyIntersect(p1, p2, n.pos, o.pos)) return true;
+      }
+    }
+    return false;
   }
 
   link(idA: number, idB: number): LinkResult {
     if (!this.canLink(idA, idB)) throw new Error(`cannot link ${idA} and ${idB}`);
+    const beforeCount = this.connectionCount;
     const a = this.node(idA);
     const b = this.node(idB);
-    const payout = connectionPayout(b, a, a.connections.length);
+    const rawPayout = connectionPayout(b, a, a.connections.length);
     a.connections.push(idB);
     b.connections.push(idA);
-    b.value += payout;
     this.bumpConnectionCount();
+    const genuineGrowth = this.connectionCount > beforeCount;
+    const payout = genuineGrowth ? rawPayout : 0;
+    b.value += payout;
     return { a, b, payout, perfect: isPerfectMatch(a, b) };
   }
 

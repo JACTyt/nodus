@@ -1,6 +1,9 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { Camera } from '../engine/camera';
-import { PermanentBoostId, StackableBoostId, ThemeName, UNLOCKS } from '../engine/config';
+import {
+  nextUnlockEvent, PermanentBoostId, prestigeMultiplier as calcPrestigeMultiplier, RESURRECT_THRESHOLD,
+  StackableBoostId, ThemeName,
+} from '../engine/config';
 import { Game } from '../engine/game';
 import { SAVE_KEY, loadFromStorage, saveToStorage } from '../engine/persistence';
 import { ShapeColor, ShapeType } from '../engine/types';
@@ -15,17 +18,20 @@ export class GameService {
   readonly worth = signal(0);
   readonly connections = signal(0);
   readonly shards = signal(0);
+  readonly resurrections = signal(0);
+  readonly lifetimeConnections = signal(0);
   readonly toasts = signal<string[]>([]);
   readonly theme = signal<ThemeName>(this.loadTheme());
   readonly linkModeActive = signal(false);
   readonly seedCustomizerOpen = signal(false);
   readonly equippedTick = signal(0); // bumped on every purchase/customization so components re-read game state
 
-  readonly nextUnlock = computed(() => {
-    const count = this.connections();
-    const next = UNLOCKS.find((u) => u.atConnections > count);
-    return next ? { type: next.type, remaining: next.atConnections - count } : null;
-  });
+  // Driven by lifetimeConnections (not the current structure's connections) so
+  // this stays accurate across a resurrection — unlocks persist even though the
+  // structure itself resets, so there's nothing new to show right after one.
+  readonly nextUnlock = computed(() => nextUnlockEvent(this.lifetimeConnections()));
+  readonly canResurrect = computed(() => this.connections() >= RESURRECT_THRESHOLD);
+  readonly prestigeMultiplier = computed(() => calcPrestigeMultiplier(this.resurrections()));
 
   constructor() {
     this.game.on((e) => {
@@ -34,6 +40,8 @@ export class GameService {
         this.worth.set(e.worth);
         this.connections.set(e.connections);
         this.shards.set(e.shards);
+        this.resurrections.set(e.resurrections);
+        this.lifetimeConnections.set(e.lifetimeConnectionCount);
       } else if (e.kind === 'unlocked' && e.type !== 'circle') {
         const msg = `${e.type[0].toUpperCase()}${e.type.slice(1)} unlocked!`;
         this.toasts.update((t) => [...t, msg]);
@@ -58,6 +66,8 @@ export class GameService {
         this.worth.set(this.game.structure.worth);
         this.connections.set(this.game.structure.connectionCount);
         this.shards.set(this.game.shards);
+        this.resurrections.set(this.game.resurrections);
+        this.lifetimeConnections.set(this.game.lifetimeConnectionCount);
       }
       setInterval(() => saveToStorage(this.game, localStorage), 5000);
       document.addEventListener('visibilitychange', () => {
@@ -109,6 +119,11 @@ export class GameService {
     const ok = this.game.buyStackableBoost(id);
     if (ok) this.equippedTick.update((n) => n + 1);
     return ok;
+  }
+
+  resurrectGame(): void {
+    this.game.resurrect();
+    if (typeof localStorage !== 'undefined') saveToStorage(this.game, localStorage);
   }
 
   resetGame(): void {
